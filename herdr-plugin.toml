@@ -1,7 +1,7 @@
 id = "herdr-hunk"
 name = "herdr-hunk"
 version = "0.1.1"
-description = "Interactive fzf picker for hunk: view any commit, range, stash, staged or working-tree diff in a herdr pane."
+description = "Persistent fzf picker for hunk: one horizontal menu covering Pick commit/range, Worktree, Staged, Upstream, and Stash in a herdr pane."
 min_herdr_version = "0.7.0"
 platforms = ["linux", "macos"]
 
@@ -26,13 +26,13 @@ command = ["bash", "-c", "exec bash \"${HERDR_HUNK_PICKER:?launched outside herd
 [[actions]]
 id = "open-hunk-picker"
 title = "Hunk picker"
-description = "fzf picker: working tree / staged / commit / range / stash, then view in hunk (split pane)."
+description = "Persistent horizontal picker: Pick commit/range, Worktree, Staged, Upstream, Stash; each hunk review returns to the picker (split pane)."
 command = ["bash", "scripts/open-hunk-picker.sh", "split"]
 
 [[actions]]
 id = "open-hunk-picker-tab"
 title = "Hunk picker (tab)"
-description = "fzf picker: working tree / staged / commit / range / stash, then view in hunk (own tab)."
+description = "Persistent horizontal picker: Pick commit/range, Worktree, Staged, Upstream, Stash; each hunk review returns to the picker (own tab)."
 command = ["bash", "scripts/open-hunk-picker.sh", "tab"]
 
 [[actions]]
