@@ -193,6 +193,95 @@ internal_transition() {
   printf '%s' ')'
 }
 
+commit_history_order() {
+  local first="$1"
+  local second="$2"
+  local candidate
+
+  while IFS= read -r candidate; do
+    case "$candidate" in
+      "$first")
+        printf '%s\n%s\n' "$first" "$second"
+        return 0
+        ;;
+      "$second")
+        printf '%s\n%s\n' "$second" "$first"
+        return 0
+        ;;
+    esac
+  done < <(git log --format='%H' -200 2>/dev/null)
+
+  return 1
+}
+
+commit_range() {
+  local first="$1"
+  local second="$2"
+  local ordered newer older older_parent commit_line
+
+  ordered="$(commit_history_order "$first" "$second")" || return 1
+  newer="${ordered%%$'\n'*}"
+  older="${ordered#*$'\n'}"
+  [ -n "$newer" ] && [ -n "$older" ] || return 1
+
+  git rev-parse --verify "${older}^{commit}" >/dev/null 2>&1 || return 1
+  older_parent=""
+  while IFS= read -r commit_line; do
+    case "$commit_line" in
+      parent\ *)
+        older_parent="${commit_line#parent }"
+        break
+        ;;
+    esac
+  done < <(git cat-file -p "$older" 2>/dev/null)
+  if [ -n "$older_parent" ]; then
+    git rev-parse --verify "${older_parent}^{commit}" >/dev/null 2>&1 || return 1
+  else
+    older_parent="$(git hash-object -t tree --stdin </dev/null)" || return 1
+  fi
+
+  printf '%s..%s' "$older_parent" "$newer"
+}
+
+review_commit() {
+  local query="${1:-}"
+  local current_record="${2:-}"
+  local selected_count="${3:-0}"
+  local current_sha marked_sha first_mark second_mark range
+  local -a marked_records=("${@:4}")
+
+  if [ -n "$query" ]; then
+    [ -n "$current_record" ] || return 0
+    case "${FZF_MATCH_COUNT:-}" in
+      0) return 0 ;;
+    esac
+  fi
+
+  current_sha="$(selection_ref "$current_record")"
+  [ -n "$current_sha" ] || return 0
+
+  case "$selected_count" in
+    0)
+      hunk show "$current_sha" ${theme_args[@]+"${theme_args[@]}"}
+      ;;
+    1)
+      [ -n "${marked_records[0]:-}" ] || return 0
+      marked_sha="$(selection_ref "${marked_records[0]}")"
+      [ -n "$marked_sha" ] || return 0
+      hunk show "$marked_sha" ${theme_args[@]+"${theme_args[@]}"}
+      ;;
+    2)
+      [ -n "${marked_records[0]:-}" ] || return 0
+      [ -n "${marked_records[1]:-}" ] || return 0
+      first_mark="$(selection_ref "${marked_records[0]}")"
+      second_mark="$(selection_ref "${marked_records[1]}")"
+      [ -n "$first_mark" ] && [ -n "$second_mark" ] || return 0
+      range="$(commit_range "$first_mark" "$second_mark")" || return 0
+      hunk diff "$range" ${theme_args[@]+"${theme_args[@]}"}
+      ;;
+  esac
+}
+
 resolve_upstream() {
   local upstream candidate
 
@@ -215,14 +304,15 @@ resolve_upstream() {
 review() {
   local mode="$1"
   local selection="${2:-}"
+  local query="${3:-}"
+  local selected_count="${4:-0}"
   local branch upstream
   local -a hunk_command
 
   case "$mode" in
     commit)
-      selection="$(selection_ref "$selection")"
-      [ -n "$selection" ] || return 0
-      hunk_command=(show "$selection")
+      review_commit "$query" "$selection" "$selected_count" "${@:5}"
+      return $?
       ;;
     worktree)
       hunk_command=(diff --watch)
@@ -255,11 +345,20 @@ review() {
 
 internal_open() {
   local state_dir="$1"
-  local selection="${2:-}"
+  local query="${2:-}"
+  local current_record="${3:-}"
+  local selected_count="${4:-0}"
   local mode
-  mode="$(mode_for_state "$state_dir")" || return 0
 
-  review "$mode" "$selection"
+  if [ -n "$query" ]; then
+    [ -n "$current_record" ] || return 0
+    case "${FZF_MATCH_COUNT:-}" in
+      0) return 0 ;;
+    esac
+  fi
+
+  mode="$(mode_for_state "$state_dir")" || return 0
+  review "$mode" "$current_record" "$query" "$selected_count" "${@:5}"
 }
 
 if [ "${1:-}" = "--internal" ]; then
@@ -278,7 +377,7 @@ if [ "${1:-}" = "--internal" ]; then
       internal_transition "$internal_state_dir" "${4:-}" "${5:-}"
       ;;
     open)
-      internal_open "$internal_state_dir" "${4:-}"
+      internal_open "$internal_state_dir" "${4:-}" "${5:-}" "${6:-}" "${@:7}"
       ;;
     *)
       exit 2
@@ -307,7 +406,7 @@ controller() {
 
   candidate_command='bash "$HUNK_PICKER_SCRIPT_PATH" --internal candidates "$HUNK_PICKER_STATE_DIR"'
   preview_command='bash "$HUNK_PICKER_SCRIPT_PATH" --internal preview "$HUNK_PICKER_STATE_DIR" {}'
-  open_command='bash "$HUNK_PICKER_SCRIPT_PATH" --internal open "$HUNK_PICKER_STATE_DIR" {}'
+  open_command='bash "$HUNK_PICKER_SCRIPT_PATH" --internal open "$HUNK_PICKER_STATE_DIR" {q} {} "$FZF_SELECT_COUNT" {+}'
   previous_command='bash "$HUNK_PICKER_SCRIPT_PATH" --internal transition "$HUNK_PICKER_STATE_DIR" previous "$FZF_QUERY"'
   next_command='bash "$HUNK_PICKER_SCRIPT_PATH" --internal transition "$HUNK_PICKER_STATE_DIR" next "$FZF_QUERY"'
   escape_command='bash "$HUNK_PICKER_SCRIPT_PATH" --internal transition "$HUNK_PICKER_STATE_DIR" escape "$FZF_QUERY"'
@@ -328,8 +427,7 @@ controller() {
     --preview "$preview_command" \
     --preview-window=right,55% \
     --bind "change:clear-query" \
-    --bind "start:reload($candidate_command)" \
-    --bind "start:unbind(change)" \
+    --bind "start:reload-sync($candidate_command)+unbind(change)" \
     --bind "left:transform($previous_command)" \
     --bind "right:transform($next_command)" \
     --bind "shift-tab,btab:transform($mark_up_command)" \
