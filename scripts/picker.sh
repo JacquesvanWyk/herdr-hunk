@@ -29,6 +29,58 @@ selection_ref() {
   local selection="$1"
   printf '%s\n' "${selection%%$'\t'*}"
 }
+picker_mode_label() {
+  case "${1:-commit}" in
+    commit) printf '%s' 'Pick commit' ;;
+    worktree) printf '%s' 'Worktree' ;;
+    staged) printf '%s' 'Staged' ;;
+    upstream) printf '%s' 'Upstream' ;;
+    stash) printf '%s' 'Stash' ;;
+    *) printf '%s' 'Pick commit' ;;
+  esac
+}
+
+picker_mode_hint() {
+  case "${1:-commit}" in
+    commit) printf '%s' 'Tab mark | Enter open | Left/Right switch | Esc clear/quit' ;;
+    stash) printf '%s' 'Enter open | Left/Right switch | Esc clear/quit' ;;
+    worktree|staged|upstream) printf '%s' 'Enter open | Left/Right switch | Esc quit' ;;
+    *) printf '%s' 'Tab mark | Enter open | Left/Right switch | Esc clear/quit' ;;
+  esac
+}
+
+picker_header_label() {
+  local label="$1"
+  local active_label="$2"
+
+  if [ "$label" = "$active_label" ]; then
+    printf '\033[1;7m%s\033[0m' "$label"
+  else
+    printf '%s' "$label"
+  fi
+}
+
+picker_header() {
+  local mode="${1:-commit}"
+  local active_label
+  active_label="$(picker_mode_label "$mode")"
+
+  printf '%s | %s | %s | %s | %s\n' \
+    "$(picker_header_label 'Pick commit' "$active_label")" \
+    "$(picker_header_label 'Worktree' "$active_label")" \
+    "$(picker_header_label 'Staged' "$active_label")" \
+    "$(picker_header_label 'Upstream' "$active_label")" \
+    "$(picker_header_label 'Stash' "$active_label")"
+  picker_mode_hint "$mode"
+}
+
+picker_prompt() {
+  case "${1:-commit}" in
+    commit|stash) printf '%s' 'hunk> ' ;;
+    *) printf '%s' '' ;;
+  esac
+}
+
 
 internal_candidates() {
   local state_dir="$1"
@@ -181,6 +233,9 @@ controller() {
   }
   trap 'rm -rf "$state_dir"' EXIT
   printf '%s\n' commit > "$state_dir/mode"
+  local initial_header initial_prompt
+  initial_header="$(picker_header commit)"
+  initial_prompt="$(picker_prompt commit)"
 
   printf -v candidate_command 'bash %q --internal candidates %q' \
     "$script_path" "$state_dir"
@@ -192,13 +247,19 @@ controller() {
   fzf \
     --ansi \
     --no-sort \
-    --reverse \
+    --delimiter=$'\t' \
+    --with-nth=2.. \
+    --multi=2 \
+    --layout=reverse \
     --height=100% \
-    --prompt='hunk> ' \
+    --header-first \
+    --header="$initial_header" \
+    --prompt="$initial_prompt" \
     --preview "$preview_command" \
     --preview-window=right,55% \
     --bind "start:reload($candidate_command)" \
     --bind "enter:execute($open_command)"
+
 }
 
 controller
