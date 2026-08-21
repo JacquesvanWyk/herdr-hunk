@@ -108,11 +108,16 @@ internal_preview() {
   case "$mode" in
     commit)
       selection="$(selection_ref "$selection")"
+      case "$selection" in
+        stash@\{*\}) return 0 ;;
+      esac
       [ -n "$selection" ] && git show --stat --color=always "$selection"
       ;;
     stash)
       selection="$(selection_ref "$selection")"
-      [ -n "$selection" ] && git stash show --stat --color=always "$selection"
+      case "$selection" in
+        stash@\{*\}) git stash show --stat --color=always "$selection" ;;
+      esac
       ;;
     worktree|staged|upstream)
       ;;
@@ -122,38 +127,70 @@ internal_preview() {
 internal_transition() {
   local state_dir="$1"
   local requested_mode="${2:-}"
+  local query="${3:-}"
   local current_mode
   current_mode="$(mode_for_state "$state_dir")" || return 1
 
   case "$requested_mode" in
+    escape)
+      if [ -n "$query" ]; then
+        printf '%s' 'clear-query'
+      else
+        printf '%s' 'abort'
+      fi
+      return 0
+      ;;
+    mark-down)
+      [ "$current_mode" = commit ] && printf '%s' 'toggle+down' || printf '%s' 'ignore'
+      return 0
+      ;;
+    mark-up)
+      [ "$current_mode" = commit ] && printf '%s' 'toggle+up' || printf '%s' 'ignore'
+      return 0
+      ;;
+    next|previous)
+      if [ -n "$query" ]; then
+        [ "$requested_mode" = next ] && printf '%s' 'forward-char' || printf '%s' 'backward-char'
+        return 0
+      fi
+      case "$requested_mode:$current_mode" in
+        next:commit) requested_mode=worktree ;;
+        next:worktree) requested_mode=staged ;;
+        next:staged) requested_mode=upstream ;;
+        next:upstream) requested_mode=stash ;;
+        next:stash) requested_mode=commit ;;
+        previous:commit) requested_mode=stash ;;
+        previous:worktree) requested_mode=commit ;;
+        previous:staged) requested_mode=worktree ;;
+        previous:upstream) requested_mode=staged ;;
+        previous:stash) requested_mode=upstream ;;
+        *) return 1 ;;
+      esac
+      ;;
     commit|worktree|staged|upstream|stash)
-      ;;
-    next)
-      case "$current_mode" in
-        commit) requested_mode=worktree ;;
-        worktree) requested_mode=staged ;;
-        staged) requested_mode=upstream ;;
-        upstream) requested_mode=stash ;;
-        stash) requested_mode=commit ;;
-        *) requested_mode=commit ;;
-      esac
-      ;;
-    previous)
-      case "$current_mode" in
-        commit) requested_mode=stash ;;
-        worktree) requested_mode=commit ;;
-        staged) requested_mode=worktree ;;
-        upstream) requested_mode=staged ;;
-        stash) requested_mode=upstream ;;
-        *) requested_mode=commit ;;
-      esac
       ;;
     *)
       return 1
       ;;
   esac
 
-  printf '%s\n' "$requested_mode" > "$state_dir/mode"
+  local mode_tmp="$state_dir/mode.tmp"
+  printf '%s\n' "$requested_mode" > "$mode_tmp" || return 1
+  mv "$mode_tmp" "$state_dir/mode" || return 1
+
+  printf '%s' 'hide-preview+reload-sync(bash "$HUNK_PICKER_SCRIPT_PATH" --internal candidates "$HUNK_PICKER_STATE_DIR")+'
+  case "$requested_mode" in
+    commit|stash)
+      printf '%s' 'enable-search+unbind(change)+show-preview+change-prompt('
+      ;;
+    worktree|staged|upstream)
+      printf '%s' 'disable-search+rebind(change:clear-query)+change-prompt('
+      ;;
+  esac
+  picker_prompt "$requested_mode"
+  printf '%s' ')+clear-multi+first+change-header('
+  picker_header "$requested_mode"
+  printf '%s' ')'
 }
 
 internal_open() {
@@ -213,7 +250,7 @@ if [ "${1:-}" = "--internal" ]; then
       internal_preview "$internal_state_dir" "${4:-}"
       ;;
     transition)
-      internal_transition "$internal_state_dir" "${4:-}"
+      internal_transition "$internal_state_dir" "${4:-}" "${5:-}"
       ;;
     open)
       internal_open "$internal_state_dir" "${4:-}"
@@ -233,16 +270,24 @@ controller() {
   }
   trap 'rm -rf "$state_dir"' EXIT
   printf '%s\n' commit > "$state_dir/mode"
+  export HUNK_PICKER_SCRIPT_PATH="$script_path"
+  export HUNK_PICKER_STATE_DIR="$state_dir"
+
   local initial_header initial_prompt
+  local candidate_command preview_command open_command
+  local previous_command next_command escape_command
+  local mark_down_command mark_up_command
   initial_header="$(picker_header commit)"
   initial_prompt="$(picker_prompt commit)"
 
-  printf -v candidate_command 'bash %q --internal candidates %q' \
-    "$script_path" "$state_dir"
-  printf -v preview_command 'bash %q --internal preview %q {}' \
-    "$script_path" "$state_dir"
-  printf -v open_command 'bash %q --internal open %q {}' \
-    "$script_path" "$state_dir"
+  candidate_command='bash "$HUNK_PICKER_SCRIPT_PATH" --internal candidates "$HUNK_PICKER_STATE_DIR"'
+  preview_command='bash "$HUNK_PICKER_SCRIPT_PATH" --internal preview "$HUNK_PICKER_STATE_DIR" {}'
+  open_command='bash "$HUNK_PICKER_SCRIPT_PATH" --internal open "$HUNK_PICKER_STATE_DIR" {}'
+  previous_command='bash "$HUNK_PICKER_SCRIPT_PATH" --internal transition "$HUNK_PICKER_STATE_DIR" previous "$FZF_QUERY"'
+  next_command='bash "$HUNK_PICKER_SCRIPT_PATH" --internal transition "$HUNK_PICKER_STATE_DIR" next "$FZF_QUERY"'
+  escape_command='bash "$HUNK_PICKER_SCRIPT_PATH" --internal transition "$HUNK_PICKER_STATE_DIR" escape "$FZF_QUERY"'
+  mark_down_command='bash "$HUNK_PICKER_SCRIPT_PATH" --internal transition "$HUNK_PICKER_STATE_DIR" mark-down'
+  mark_up_command='bash "$HUNK_PICKER_SCRIPT_PATH" --internal transition "$HUNK_PICKER_STATE_DIR" mark-up'
 
   fzf \
     --ansi \
@@ -257,9 +302,15 @@ controller() {
     --prompt="$initial_prompt" \
     --preview "$preview_command" \
     --preview-window=right,55% \
+    --bind "change:clear-query" \
     --bind "start:reload($candidate_command)" \
+    --bind "start:unbind(change)" \
+    --bind "left:transform($previous_command)" \
+    --bind "right:transform($next_command)" \
+    --bind "shift-tab,btab:transform($mark_up_command)" \
+    --bind "tab:transform($mark_down_command)" \
+    --bind "esc:transform($escape_command)" \
     --bind "enter:execute($open_command)"
-
 }
 
 controller
