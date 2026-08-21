@@ -124,6 +124,7 @@ internal_preview() {
   esac
 }
 
+
 internal_transition() {
   local state_dir="$1"
   local requested_mode="${2:-}"
@@ -132,6 +133,10 @@ internal_transition() {
   current_mode="$(mode_for_state "$state_dir")" || return 1
 
   case "$requested_mode" in
+    header)
+      picker_header "$current_mode"
+      return 0
+      ;;
     escape)
       if [ -n "$query" ]; then
         printf '%s' 'clear-query'
@@ -184,13 +189,11 @@ internal_transition() {
       printf '%s' 'enable-search+unbind(change)+show-preview+change-prompt('
       ;;
     worktree|staged|upstream)
-      printf '%s' 'disable-search+rebind(change:clear-query)+change-prompt('
+      printf '%s' 'disable-search+rebind(change)+change-prompt('
       ;;
   esac
   picker_prompt "$requested_mode"
-  printf '%s' ')+clear-multi+first+change-header('
-  picker_header "$requested_mode"
-  printf '%s' ')'
+  printf '%s' ')+clear-multi+first'
 }
 
 commit_history_order() {
@@ -420,6 +423,7 @@ controller() {
   open_command='bash "$HUNK_PICKER_SCRIPT_PATH" --internal open "$HUNK_PICKER_STATE_DIR" {q} {} "$FZF_SELECT_COUNT" {+}'
   previous_command='bash "$HUNK_PICKER_SCRIPT_PATH" --internal transition "$HUNK_PICKER_STATE_DIR" previous "$FZF_QUERY"'
   next_command='bash "$HUNK_PICKER_SCRIPT_PATH" --internal transition "$HUNK_PICKER_STATE_DIR" next "$FZF_QUERY"'
+  header_command='bash "$HUNK_PICKER_SCRIPT_PATH" --internal transition "$HUNK_PICKER_STATE_DIR" header'
   escape_command='bash "$HUNK_PICKER_SCRIPT_PATH" --internal transition "$HUNK_PICKER_STATE_DIR" escape "$FZF_QUERY"'
   mark_down_command='bash "$HUNK_PICKER_SCRIPT_PATH" --internal transition "$HUNK_PICKER_STATE_DIR" mark-down'
   mark_up_command='bash "$HUNK_PICKER_SCRIPT_PATH" --internal transition "$HUNK_PICKER_STATE_DIR" mark-up'
@@ -439,9 +443,9 @@ controller() {
     --preview-window=right,55% \
     --bind "change:clear-query" \
     --bind "start:reload-sync($candidate_command)+unbind(change)" \
-    --bind "left:transform($previous_command)" \
-    --bind "right:transform($next_command)" \
-    --bind "shift-tab,btab:transform($mark_up_command)" \
+    --bind "left:transform($previous_command)+transform-header($header_command)" \
+    --bind "right:transform($next_command)+transform-header($header_command)" \
+    --bind "btab:transform($mark_up_command)" \
     --bind "tab:transform($mark_down_command)" \
     --bind "esc:transform($escape_command)" \
     --bind "enter:execute($open_command)"
