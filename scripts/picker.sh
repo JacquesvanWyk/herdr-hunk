@@ -27,9 +27,7 @@ mode_for_state() {
 
 selection_ref() {
   local selection="$1"
-  local ref="${selection%% *}"
-  ref="${ref%%:*}"
-  printf '%s\n' "$ref" | sed $'s/\033\\[[0-9;]*m//g'
+  printf '%s\n' "${selection%%$'\t'*}"
 }
 
 internal_candidates() {
@@ -39,10 +37,10 @@ internal_candidates() {
 
   case "$mode" in
     commit)
-      git log --oneline --color=always -200
+      git log --format='%H%x09%C(yellow)%h%C(reset) %s' --color=always -200
       ;;
     stash)
-      git stash list
+      git stash list --format='%gd%x09%gd: %gs'
       ;;
     worktree|staged|upstream)
       ;;
