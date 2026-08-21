@@ -1,7 +1,10 @@
 #!/usr/bin/env bash
 # Runs INSIDE the herdr pane (has a TTY, cwd = the invoking pane's project).
-# fzf menu -> exec hunk, so quitting hunk closes the pane.
+# Keep the fzf process alive while Hunk child processes run so the picker can
+# be resumed after each review.
 set -uo pipefail
+
+script_path="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)/$(basename "${BASH_SOURCE[0]:-$0}")"
 
 theme_args=()
 [ -n "${HUNK_THEME:-}" ] && theme_args=(--theme "$HUNK_THEME")
@@ -18,92 +21,186 @@ if ! repo_root="$(git rev-parse --show-toplevel 2>/dev/null)"; then
   exit 1
 fi
 
-# Session-aware: if a hunk viewer is already open for this repo, reload it
-# with the chosen view instead of opening a second one; else become hunk.
-view() {
-  if hunk session get --repo "$repo_root" >/dev/null 2>&1 &&
-     hunk session reload --repo "$repo_root" -- "$@" >/dev/null 2>&1; then
-    exit 0
-  fi
-  exec hunk "$@" ${theme_args[@]+"${theme_args[@]}"}
+mode_for_state() {
+  cat "$1/mode" 2>/dev/null
 }
 
-log_fzf() {
-  git log --oneline --color=always -200 |
-    fzf --ansi --no-sort --reverse --height=100% "$@" \
-      --preview 'git show --stat --color=always {1}' --preview-window=right,55%
+selection_ref() {
+  local selection="$1"
+  local ref="${selection%% *}"
+  ref="${ref%%:*}"
+  printf '%s\n' "$ref" | sed $'s/\033\\[[0-9;]*m//g'
 }
 
-choice="$(printf '%s\n' \
-  'Working tree (live)' \
-  'Staged' \
-  'Last commit' \
-  'Pick commit' \
-  'Pick range (2 commits)' \
-  'Branch vs upstream' \
-  'Stash' |
-  fzf --prompt='hunk> ' --reverse --height=100%)" || exit 0
+internal_candidates() {
+  local state_dir="$1"
+  local mode
+  mode="$(mode_for_state "$state_dir")" || return 0
 
-case "$choice" in
-  'Working tree (live)')
-    # a live session already watches; only a fresh viewer needs --watch
-    if hunk session get --repo "$repo_root" >/dev/null 2>&1 &&
-       hunk session reload --repo "$repo_root" -- diff >/dev/null 2>&1; then
-      exit 0
-    fi
-    exec hunk diff --watch ${theme_args[@]+"${theme_args[@]}"}
-    ;;
-  'Staged')
-    view diff --staged
-    ;;
-  'Last commit')
-    view show
-    ;;
-  'Pick commit')
-    sha="$(log_fzf --prompt='commit> ' | awk '{print $1}')"
-    [ -n "$sha" ] || exit 0
-    view show "$sha"
-    ;;
-  'Pick range (2 commits)')
-    picks="$(log_fzf --multi 2 --prompt='range> ' \
-      --header='TAB marks a commit (pick 2). Enter confirms. 1 marked = diff vs working tree.')"
-    count="$(printf '%s\n' "$picks" | grep -c .)"
-    if [ "$count" -eq 2 ]; then
-      # git log lists newest first; diff older..newer
-      newer="$(printf '%s\n' "$picks" | sed -n 1p | awk '{print $1}')"
-      older="$(printf '%s\n' "$picks" | sed -n 2p | awk '{print $1}')"
-      view diff "$older..$newer"
-    elif [ "$count" -eq 1 ]; then
-      sha="$(printf '%s\n' "$picks" | awk '{print $1}')"
-      view diff "$sha"
-    fi
-    exit 0
-    ;;
-  'Branch vs upstream')
-    branch="$(git branch --show-current)"
-    [ -n "$branch" ] || branch="HEAD"
-    upstream="$(git rev-parse --abbrev-ref --symbolic-full-name '@{upstream}' 2>/dev/null)" || upstream=""
-    if [ -z "$upstream" ]; then
-      for candidate in origin/main origin/master main master; do
-        if git rev-parse --verify -q "$candidate" >/dev/null 2>&1; then
-          upstream="$candidate"
-          break
-        fi
-      done
-    fi
-    if [ -z "$upstream" ]; then
-      printf 'no upstream or base branch found\n'
-      read -r -n1 -s -p 'press any key to close'
-      exit 1
-    fi
-    view diff "$upstream..$branch"
-    ;;
-  'Stash')
-    ref="$(git stash list |
-      fzf --prompt='stash> ' --reverse --height=100% --delimiter=: \
-        --preview 'git stash show --stat --color=always {1}' --preview-window=right,55% |
-      cut -d: -f1)"
-    [ -n "$ref" ] || exit 0
-    exec hunk stash show "$ref" ${theme_args[@]+"${theme_args[@]}"}
-    ;;
-esac
+  case "$mode" in
+    commit)
+      git log --oneline --color=always -200
+      ;;
+    stash)
+      git stash list
+      ;;
+    worktree|staged|upstream)
+      ;;
+  esac
+}
+
+internal_preview() {
+  local state_dir="$1"
+  local selection="${2:-}"
+  local mode
+  mode="$(mode_for_state "$state_dir")" || return 0
+
+  case "$mode" in
+    commit)
+      selection="$(selection_ref "$selection")"
+      [ -n "$selection" ] && git show --stat --color=always "$selection"
+      ;;
+    stash)
+      selection="$(selection_ref "$selection")"
+      [ -n "$selection" ] && git stash show --stat --color=always "$selection"
+      ;;
+    worktree|staged|upstream)
+      ;;
+  esac
+}
+
+internal_transition() {
+  local state_dir="$1"
+  local requested_mode="${2:-}"
+  local current_mode
+  current_mode="$(mode_for_state "$state_dir")" || return 1
+
+  case "$requested_mode" in
+    commit|worktree|staged|upstream|stash)
+      ;;
+    next)
+      case "$current_mode" in
+        commit) requested_mode=worktree ;;
+        worktree) requested_mode=staged ;;
+        staged) requested_mode=upstream ;;
+        upstream) requested_mode=stash ;;
+        stash) requested_mode=commit ;;
+        *) requested_mode=commit ;;
+      esac
+      ;;
+    previous)
+      case "$current_mode" in
+        commit) requested_mode=stash ;;
+        worktree) requested_mode=commit ;;
+        staged) requested_mode=worktree ;;
+        upstream) requested_mode=staged ;;
+        stash) requested_mode=upstream ;;
+        *) requested_mode=commit ;;
+      esac
+      ;;
+    *)
+      return 1
+      ;;
+  esac
+
+  printf '%s\n' "$requested_mode" > "$state_dir/mode"
+}
+
+internal_open() {
+  local state_dir="$1"
+  local selection="${2:-}"
+  local mode
+  mode="$(mode_for_state "$state_dir")" || return 0
+
+  case "$mode" in
+    commit)
+      selection="$(selection_ref "$selection")"
+      [ -n "$selection" ] && hunk show "$selection" ${theme_args[@]+"${theme_args[@]}"}
+      ;;
+    worktree)
+      hunk diff --watch ${theme_args[@]+"${theme_args[@]}"}
+      ;;
+    staged)
+      hunk diff --staged ${theme_args[@]+"${theme_args[@]}"}
+      ;;
+    upstream)
+      local branch upstream candidate
+      branch="$(git branch --show-current)"
+      [ -n "$branch" ] || branch=HEAD
+      upstream="$(git rev-parse --abbrev-ref --symbolic-full-name '@{upstream}' 2>/dev/null)" || upstream=""
+      if [ -z "$upstream" ]; then
+        for candidate in origin/main origin/master main master; do
+          if git rev-parse --verify -q "$candidate" >/dev/null 2>&1; then
+            upstream="$candidate"
+            break
+          fi
+        done
+      fi
+      if [ -z "$upstream" ]; then
+        printf 'no upstream or base branch found\n'
+        read -r -n1 -s -p 'press any key to close'
+        return 1
+      fi
+      hunk diff "$upstream..$branch" ${theme_args[@]+"${theme_args[@]}"}
+      ;;
+    stash)
+      selection="$(selection_ref "$selection")"
+      [ -n "$selection" ] && hunk stash show "$selection" ${theme_args[@]+"${theme_args[@]}"}
+      ;;
+  esac
+}
+
+if [ "${1:-}" = "--internal" ]; then
+  internal_command="${2:-}"
+  internal_state_dir="${3:-}"
+  [ -n "$internal_state_dir" ] || exit 2
+
+  case "$internal_command" in
+    candidates)
+      internal_candidates "$internal_state_dir"
+      ;;
+    preview)
+      internal_preview "$internal_state_dir" "${4:-}"
+      ;;
+    transition)
+      internal_transition "$internal_state_dir" "${4:-}"
+      ;;
+    open)
+      internal_open "$internal_state_dir" "${4:-}"
+      ;;
+    *)
+      exit 2
+      ;;
+  esac
+  exit $?
+fi
+
+controller() {
+  state_dir="$(mktemp -d "${TMPDIR:-/tmp}/hunk-picker.XXXXXX")" || {
+    printf 'unable to create picker state directory\n'
+    read -r -n1 -s -p 'press any key to close'
+    exit 1
+  }
+  trap 'rm -rf "$state_dir"' EXIT
+  printf '%s\n' commit > "$state_dir/mode"
+
+  printf -v candidate_command 'bash %q --internal candidates %q' \
+    "$script_path" "$state_dir"
+  printf -v preview_command 'bash %q --internal preview %q {}' \
+    "$script_path" "$state_dir"
+  printf -v open_command 'bash %q --internal open %q {}' \
+    "$script_path" "$state_dir"
+
+  fzf \
+    --ansi \
+    --no-sort \
+    --reverse \
+    --height=100% \
+    --prompt='hunk> ' \
+    --preview "$preview_command" \
+    --preview-window=right,55% \
+    --bind "start:reload($candidate_command)" \
+    --bind "enter:execute($open_command)"
+}
+
+controller
