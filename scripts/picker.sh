@@ -276,7 +276,10 @@ review_commit() {
       first_mark="$(selection_ref "${marked_records[0]}")"
       second_mark="$(selection_ref "${marked_records[1]}")"
       [ -n "$first_mark" ] && [ -n "$second_mark" ] || return 0
-      range="$(commit_range "$first_mark" "$second_mark")" || return 0
+      range="$(commit_range "$first_mark" "$second_mark")" || {
+        printf 'unable to resolve commit range\n' >&2
+        return 1
+      }
       hunk diff "$range" ${theme_args[@]+"${theme_args[@]}"}
       ;;
   esac
@@ -324,8 +327,7 @@ review() {
       branch="$(git branch --show-current)"
       [ -n "$branch" ] || branch=HEAD
       if ! upstream="$(resolve_upstream)"; then
-        printf 'no upstream or base branch found\n'
-        read -r -n1 -s -p 'press any key to close'
+        printf 'no upstream or base branch found\n' >&2
         return 1
       fi
       hunk_command=(diff "$upstream..$branch")
@@ -343,6 +345,11 @@ review() {
   hunk "${hunk_command[@]}" ${theme_args[@]+"${theme_args[@]}"}
 }
 
+review_error_pause() {
+  printf '\n' >&2
+  read -r -n1 -s -p 'press any key to return to picker' >&2
+}
+
 internal_open() {
   local state_dir="$1"
   local query="${2:-}"
@@ -358,7 +365,11 @@ internal_open() {
   fi
 
   mode="$(mode_for_state "$state_dir")" || return 0
-  review "$mode" "$current_record" "$query" "$selected_count" "${@:5}"
+  if review "$mode" "$current_record" "$query" "$selected_count" "${@:5}"; then
+    return 0
+  fi
+  review_error_pause
+  return 1
 }
 
 if [ "${1:-}" = "--internal" ]; then
