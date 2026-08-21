@@ -193,48 +193,73 @@ internal_transition() {
   printf '%s' ')'
 }
 
+resolve_upstream() {
+  local upstream candidate
+
+  upstream="$(git rev-parse --abbrev-ref --symbolic-full-name '@{upstream}' 2>/dev/null)" || upstream=""
+  if [ -n "$upstream" ]; then
+    printf '%s' "$upstream"
+    return 0
+  fi
+
+  for candidate in origin/main origin/master main master; do
+    if git rev-parse --verify -q "$candidate" >/dev/null 2>&1; then
+      printf '%s' "$candidate"
+      return 0
+    fi
+  done
+
+  return 1
+}
+
+review() {
+  local mode="$1"
+  local selection="${2:-}"
+  local branch upstream
+  local -a hunk_command
+
+  case "$mode" in
+    commit)
+      selection="$(selection_ref "$selection")"
+      [ -n "$selection" ] || return 0
+      hunk_command=(show "$selection")
+      ;;
+    worktree)
+      hunk_command=(diff --watch)
+      ;;
+    staged)
+      hunk_command=(diff --staged)
+      ;;
+    upstream)
+      branch="$(git branch --show-current)"
+      [ -n "$branch" ] || branch=HEAD
+      if ! upstream="$(resolve_upstream)"; then
+        printf 'no upstream or base branch found\n'
+        read -r -n1 -s -p 'press any key to close'
+        return 1
+      fi
+      hunk_command=(diff "$upstream..$branch")
+      ;;
+    stash)
+      selection="$(selection_ref "$selection")"
+      [ -n "$selection" ] || return 0
+      hunk_command=(stash show "$selection")
+      ;;
+    *)
+      return 0
+      ;;
+  esac
+
+  hunk "${hunk_command[@]}" ${theme_args[@]+"${theme_args[@]}"}
+}
+
 internal_open() {
   local state_dir="$1"
   local selection="${2:-}"
   local mode
   mode="$(mode_for_state "$state_dir")" || return 0
 
-  case "$mode" in
-    commit)
-      selection="$(selection_ref "$selection")"
-      [ -n "$selection" ] && hunk show "$selection" ${theme_args[@]+"${theme_args[@]}"}
-      ;;
-    worktree)
-      hunk diff --watch ${theme_args[@]+"${theme_args[@]}"}
-      ;;
-    staged)
-      hunk diff --staged ${theme_args[@]+"${theme_args[@]}"}
-      ;;
-    upstream)
-      local branch upstream candidate
-      branch="$(git branch --show-current)"
-      [ -n "$branch" ] || branch=HEAD
-      upstream="$(git rev-parse --abbrev-ref --symbolic-full-name '@{upstream}' 2>/dev/null)" || upstream=""
-      if [ -z "$upstream" ]; then
-        for candidate in origin/main origin/master main master; do
-          if git rev-parse --verify -q "$candidate" >/dev/null 2>&1; then
-            upstream="$candidate"
-            break
-          fi
-        done
-      fi
-      if [ -z "$upstream" ]; then
-        printf 'no upstream or base branch found\n'
-        read -r -n1 -s -p 'press any key to close'
-        return 1
-      fi
-      hunk diff "$upstream..$branch" ${theme_args[@]+"${theme_args[@]}"}
-      ;;
-    stash)
-      selection="$(selection_ref "$selection")"
-      [ -n "$selection" ] && hunk stash show "$selection" ${theme_args[@]+"${theme_args[@]}"}
-      ;;
-  esac
+  review "$mode" "$selection"
 }
 
 if [ "${1:-}" = "--internal" ]; then
