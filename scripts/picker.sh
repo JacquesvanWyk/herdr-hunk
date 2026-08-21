@@ -193,7 +193,7 @@ internal_transition() {
       ;;
   esac
   picker_prompt "$requested_mode"
-  printf '%s' ')+clear-multi+first'
+  printf '%s' ')+clear-selection+first'
 }
 
 commit_history_order() {
@@ -255,9 +255,6 @@ review_commit() {
 
   if [ -n "$query" ]; then
     [ -n "$current_record" ] || return 0
-    case "${FZF_MATCH_COUNT:-}" in
-      0) return 0 ;;
-    esac
   fi
 
   current_sha="$(selection_ref "$current_record")"
@@ -357,18 +354,16 @@ internal_open() {
   local state_dir="$1"
   local query="${2:-}"
   local current_record="${3:-}"
-  local selected_count="${4:-0}"
+  shift 3
+  local selected_count="$#"
   local mode
 
   if [ -n "$query" ]; then
     [ -n "$current_record" ] || return 0
-    case "${FZF_MATCH_COUNT:-}" in
-      0) return 0 ;;
-    esac
   fi
 
   mode="$(mode_for_state "$state_dir")" || return 0
-  if review "$mode" "$current_record" "$query" "$selected_count" "${@:5}"; then
+  if review "$mode" "$current_record" "$query" "$selected_count" "$@"; then
     return 0
   fi
   review_error_pause
@@ -391,7 +386,7 @@ if [ "${1:-}" = "--internal" ]; then
       internal_transition "$internal_state_dir" "${4:-}" "${5:-}"
       ;;
     open)
-      internal_open "$internal_state_dir" "${4:-}" "${5:-}" "${6:-}" "${@:7}"
+      internal_open "$internal_state_dir" "${4:-}" "${5:-}" "${@:6}"
       ;;
     *)
       exit 2
@@ -420,11 +415,11 @@ controller() {
 
   candidate_command='bash "$HUNK_PICKER_SCRIPT_PATH" --internal candidates "$HUNK_PICKER_STATE_DIR"'
   preview_command='bash "$HUNK_PICKER_SCRIPT_PATH" --internal preview "$HUNK_PICKER_STATE_DIR" {}'
-  open_command='bash "$HUNK_PICKER_SCRIPT_PATH" --internal open "$HUNK_PICKER_STATE_DIR" {q} {} "$FZF_SELECT_COUNT" {+}'
-  previous_command='bash "$HUNK_PICKER_SCRIPT_PATH" --internal transition "$HUNK_PICKER_STATE_DIR" previous "$FZF_QUERY"'
-  next_command='bash "$HUNK_PICKER_SCRIPT_PATH" --internal transition "$HUNK_PICKER_STATE_DIR" next "$FZF_QUERY"'
+  open_command='bash "$HUNK_PICKER_SCRIPT_PATH" --internal open "$HUNK_PICKER_STATE_DIR" {q} {} {+}'
+  previous_command='bash "$HUNK_PICKER_SCRIPT_PATH" --internal transition "$HUNK_PICKER_STATE_DIR" previous {q}'
+  next_command='bash "$HUNK_PICKER_SCRIPT_PATH" --internal transition "$HUNK_PICKER_STATE_DIR" next {q}'
   header_command='bash "$HUNK_PICKER_SCRIPT_PATH" --internal transition "$HUNK_PICKER_STATE_DIR" header'
-  escape_command='bash "$HUNK_PICKER_SCRIPT_PATH" --internal transition "$HUNK_PICKER_STATE_DIR" escape "$FZF_QUERY"'
+  escape_command='bash "$HUNK_PICKER_SCRIPT_PATH" --internal transition "$HUNK_PICKER_STATE_DIR" escape {q}'
   mark_down_command='bash "$HUNK_PICKER_SCRIPT_PATH" --internal transition "$HUNK_PICKER_STATE_DIR" mark-down'
   mark_up_command='bash "$HUNK_PICKER_SCRIPT_PATH" --internal transition "$HUNK_PICKER_STATE_DIR" mark-up'
 
