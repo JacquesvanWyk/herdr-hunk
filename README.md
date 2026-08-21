@@ -2,37 +2,46 @@
 
 The interactive [hunk](https://hunk.dev) plugin for [herdr](https://herdr.dev): pick any diff with fzf, review it in a pane or tab, and let it auto-open a live diff whenever a coding agent finishes with uncommitted changes.
 
-Requires herdr ≥ 0.7.0, [hunk](https://hunk.dev) (`brew install hunk`), `fzf`, and `jq`.
+Requires herdr ≥ 0.7.0, [hunk](https://hunk.dev) (`brew install hunk`), fzf 0.45 or later, and `jq`.
 
 ## The picker
 
-One shortcut, then choose what to review:
+One shortcut opens a persistent horizontal picker. Its first line is the fixed menu:
 
-![hunk picker in a split pane](docs/picker-split.jpeg)
+`Pick commit | Worktree | Staged | Upstream | Stash`
 
-| Option | What it runs |
+`Pick commit` is the default: it covers the last or focused commit, a marked commit, and an inclusive two-commit range. Commit and stash lists are searchable inline; the `hunk>` prompt and list appear only in those modes.
+
+![persistent horizontal hunk picker in a split pane](docs/picker-split.jpeg)
+
+| Mode | Review |
 |---|---|
-| Working tree (live) | `hunk diff --watch` — auto-refreshes as files change |
+| Pick commit | Inline commit search → `hunk show <sha>`; two marks open an inclusive range |
+| Worktree | `hunk diff --watch`: auto-refreshes as files change |
 | Staged | `hunk diff --staged` |
-| Last commit | `hunk show` |
-| Pick commit | fzf over the log with stat preview → `hunk show <sha>` |
-| Pick range | TAB-mark two commits → `hunk diff <older>..<newer>` (one marked = diff vs working tree) |
-| Branch vs upstream | `hunk diff <upstream>..<branch>` (falls back to origin/main, origin/master, main, master) |
-| Stash | fzf over `git stash list` → `hunk stash show <ref>` |
+| Upstream | `hunk diff <upstream>..<branch>` (uses `@{upstream}`, then falls back to `origin/main`, `origin/master`, `main`, `master`) |
+| Stash | Search stashes inline and review the focused entry with `hunk stash show <ref>` |
 
-Picking a range — TAB marks, preview shows the commit stat:
+### Picker keys
 
-![range picker with commit preview](docs/range-picker.png)
+- `Up`/`Down` move through visible commit or stash rows.
+- With an empty query, `Left`/`Right` switch modes in the order above and wrap around. With a non-empty query, they move the query cursor instead.
+- `Tab` and `Shift-Tab` toggle and advance commit marks in `Pick commit` only, with at most two marks.
+- `Enter` with no marks opens the focused commit; with one mark it opens the marked commit; with two marks it opens an inclusive range. History order determines the older and newer endpoints, and a root commit uses Git's empty-tree endpoint so it remains included. In the other modes, `Enter` opens the active target or focused stash.
+- `Escape` clears a non-empty query. With an empty query, it exits the picker.
+- Every review starts a new Hunk child, including when Hunk is already open. Press `q` in Hunk to return to the picker with its mode, query, focused row, and commit marks or stash row unchanged.
 
-The chosen diff replaces the picker in place (`q` in hunk closes the pane):
+Pick commit keeps the stat preview inline while you search and mark up to two rows:
 
-![hunk diff in a split pane](docs/diff-split.png)
+![two marked commits in the Pick commit list](docs/range-picker.png)
+
+Enter opens the review in the picker pane:
+
+![Hunk review opened from the picker](docs/diff-split.png)
 
 Also available full-size in its own tab:
 
-![hunk picker in its own tab](docs/picker-tab.jpeg)
-
-**Session-aware:** if a hunk viewer is already open for the repo, the picker reloads it with your choice instead of stacking a second pane.
+![persistent horizontal hunk picker in its own tab](docs/picker-tab.jpeg)
 
 ## Autodiff — auto-open when an agent finishes
 
@@ -76,12 +85,12 @@ herdr plugin link /path/to/herdr-hunk
 Add to `~/.config/herdr/config.toml`:
 
 ```toml
-[[keys.command]]              # picker in a split
+[[keys.command]]              # persistent picker in a split
 key = "ctrl+alt+d"
 type = "shell"
 command = "herdr plugin action invoke open-hunk-picker --plugin herdr-hunk"
 
-[[keys.command]]              # picker in its own tab
+[[keys.command]]              # persistent picker in its own tab
 key = "ctrl+alt+shift+d"
 type = "shell"
 command = "herdr plugin action invoke open-hunk-picker-tab --plugin herdr-hunk"
@@ -109,8 +118,8 @@ herdr server reload-config
 
 | Action | Description |
 |---|---|
-| `open-hunk-picker` | fzf picker in a split pane |
-| `open-hunk-picker-tab` | fzf picker in its own tab |
+| `open-hunk-picker` | persistent horizontal fzf picker in a split pane |
+| `open-hunk-picker-tab` | persistent horizontal fzf picker in its own tab |
 | `open-hunk-watch` | toggle a live working-tree diff split (open / focus / close) |
 | `toggle-autodiff` | turn the agent-idle auto-open on or off |
 
