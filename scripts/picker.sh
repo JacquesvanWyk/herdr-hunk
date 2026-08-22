@@ -81,6 +81,37 @@ picker_prompt() {
   esac
 }
 
+toggle_selection_state() {
+  local state_dir="$1"
+  local record="${2:-}"
+  local ref selected
+  local selected_file="$state_dir/selected"
+  local selected_tmp="$selected_file.tmp"
+  local found=0
+  local count=0
+
+  ref="$(selection_ref "$record")"
+  [ -n "$ref" ] || return 0
+  [ -f "$selected_file" ] || : > "$selected_file"
+  : > "$selected_tmp" || return 1
+
+  while IFS= read -r selected; do
+    [ -n "$selected" ] || continue
+    if [ "$selected" = "$ref" ]; then
+      found=1
+      continue
+    fi
+    printf '%s\n' "$selected" >> "$selected_tmp" || return 1
+    count=$(( count + 1 ))
+  done < "$selected_file"
+
+  if [ "$found" -eq 0 ] && [ "$count" -lt 2 ]; then
+    printf '%s\n' "$ref" >> "$selected_tmp" || return 1
+  fi
+  mv "$selected_tmp" "$selected_file"
+}
+
+
 
 internal_candidates() {
   local state_dir="$1"
@@ -128,7 +159,7 @@ internal_preview() {
 internal_transition() {
   local state_dir="$1"
   local requested_mode="${2:-}"
-  local query="${3:-}"
+  local value="${3:-}"
   local current_mode
   current_mode="$(mode_for_state "$state_dir")" || return 1
 
@@ -138,23 +169,36 @@ internal_transition() {
       return 0
       ;;
     escape)
-      if [ -n "$query" ]; then
+      if [ -n "$value" ]; then
         printf '%s' 'clear-query'
+      elif [ -s "$state_dir/selected" ]; then
+        : > "$state_dir/selected"
+        printf '%s' 'clear-selection'
       else
         printf '%s' 'abort'
       fi
       return 0
       ;;
     mark-down)
-      [ "$current_mode" = commit ] && printf '%s' 'toggle+down' || printf '%s' 'ignore'
+      if [ "$current_mode" = commit ]; then
+        toggle_selection_state "$state_dir" "$value" || return 1
+        printf '%s' 'toggle+down'
+      else
+        printf '%s' 'ignore'
+      fi
       return 0
       ;;
     mark-up)
-      [ "$current_mode" = commit ] && printf '%s' 'toggle+up' || printf '%s' 'ignore'
+      if [ "$current_mode" = commit ]; then
+        toggle_selection_state "$state_dir" "$value" || return 1
+        printf '%s' 'toggle+up'
+      else
+        printf '%s' 'ignore'
+      fi
       return 0
       ;;
     next|previous)
-      if [ -n "$query" ]; then
+      if [ -n "$value" ]; then
         [ "$requested_mode" = next ] && printf '%s' 'forward-char' || printf '%s' 'backward-char'
         return 0
       fi
@@ -182,6 +226,7 @@ internal_transition() {
   local mode_tmp="$state_dir/mode.tmp"
   printf '%s\n' "$requested_mode" > "$mode_tmp" || return 1
   mv "$mode_tmp" "$state_dir/mode" || return 1
+  : > "$state_dir/selected"
 
   printf '%s' 'hide-preview+reload-sync(bash "$HUNK_PICKER_SCRIPT_PATH" --internal candidates "$HUNK_PICKER_STATE_DIR")+'
   case "$requested_mode" in
@@ -362,6 +407,7 @@ internal_open() {
     [ -n "$current_record" ] || return 0
   fi
 
+
   mode="$(mode_for_state "$state_dir")" || return 0
   if review "$mode" "$current_record" "$query" "$selected_count" "$@"; then
     return 0
@@ -383,7 +429,7 @@ if [ "${1:-}" = "--internal" ]; then
       internal_preview "$internal_state_dir" "${4:-}"
       ;;
     transition)
-      internal_transition "$internal_state_dir" "${4:-}" "${5:-}"
+      internal_transition "$internal_state_dir" "${4:-}" "${5:-}" "${@:6}"
       ;;
     open)
       internal_open "$internal_state_dir" "${4:-}" "${5:-}" "${@:6}"
@@ -402,6 +448,7 @@ controller() {
     exit 1
   }
   trap 'rm -rf "$state_dir"' EXIT
+  : > "$state_dir/selected"
   printf '%s\n' commit > "$state_dir/mode"
   export HUNK_PICKER_SCRIPT_PATH="$script_path"
   export HUNK_PICKER_STATE_DIR="$state_dir"
@@ -420,8 +467,8 @@ controller() {
   next_command='bash "$HUNK_PICKER_SCRIPT_PATH" --internal transition "$HUNK_PICKER_STATE_DIR" next {q}'
   header_command='bash "$HUNK_PICKER_SCRIPT_PATH" --internal transition "$HUNK_PICKER_STATE_DIR" header'
   escape_command='bash "$HUNK_PICKER_SCRIPT_PATH" --internal transition "$HUNK_PICKER_STATE_DIR" escape {q}'
-  mark_down_command='bash "$HUNK_PICKER_SCRIPT_PATH" --internal transition "$HUNK_PICKER_STATE_DIR" mark-down'
-  mark_up_command='bash "$HUNK_PICKER_SCRIPT_PATH" --internal transition "$HUNK_PICKER_STATE_DIR" mark-up'
+  mark_down_command='bash "$HUNK_PICKER_SCRIPT_PATH" --internal transition "$HUNK_PICKER_STATE_DIR" mark-down {}'
+  mark_up_command='bash "$HUNK_PICKER_SCRIPT_PATH" --internal transition "$HUNK_PICKER_STATE_DIR" mark-up {}'
 
   fzf \
     --ansi \
